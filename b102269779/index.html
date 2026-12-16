@@ -16,7 +16,9 @@
 body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "PingFang TC", "Segoe UI", sans-serif; }
 header { position:sticky; top:0; z-index:1000; background:var(--bg); padding:calc(10px + env(safe-area-inset-top)) 16px 0; border-bottom:1px solid var(--line); }
 h1 { font-size:18px; margin:0 0 6px; }
-nav { display:flex; gap:4px; overflow-x:auto; scrollbar-width:none; }
+nav { display:flex; gap:4px; overflow-x:auto; scrollbar-width:none; user-select:none; -webkit-user-select:none; }
+nav, nav button { cursor:grab; }
+nav.dragging, nav.dragging button { cursor:grabbing; }
 nav::-webkit-scrollbar { display:none; }
 nav button { flex:none; border:0; background:none; color:var(--mute); padding:6px 10px 8px; font:inherit; line-height:1.2; text-align:center; border-bottom:3px solid transparent; cursor:pointer; }
 nav button b { display:block; font-size:15px; }
@@ -87,10 +89,26 @@ const airports = {
   KIX:[34.4385,135.2315], OSL:[60.1978,11.0992]
 };
 const stations = {
-  "Stockholm C":[59.32999,18.05764], "T-Centralen":[59.3308,18.0592], "Slussen":[59.31925,18.07198],
+  "Stockholm C":[59.32999,18.05764], "T-Centralen":[59.3308,18.0592],
   "広島駅":[34.39783,132.47552], "京都駅":[34.98535,135.75877],
   "宮島口駅":[34.31231,132.30294], "宮島桟橋":[34.3021,132.32225]
 };
+
+// Keep extra map points out of the sheet and the cached road routes.
+const piers = {"Allmänna gränd":[59.32422,18.09427], "Slussen":[59.32298,18.07613]};
+DATA.days.forEach((d, i) => {
+  d.start = DATA.days[i-1]?.items.filter(it => it.type === "住").pop();
+  const pinned = d.items.filter(it => it.pin);
+  const ferry = d.items.find(it => it.type === "船" && !it.pin && it.title.includes("Allmänna gränd → Slussen"));
+  if (ferry) {
+    const n = d.items.slice(0, d.items.indexOf(ferry)).filter(it => it.pin).length;
+    ferry.pin = piers["Allmänna gränd"];
+    ferry.landing = piers.Slussen;
+    if (d.legs?.[n-1] && pinned[n]) {
+      d.legs[n-1] = [pinned[n-1].pin, ferry.pin, ferry.landing, pinned[n].pin];
+    }
+  }
+});
 
 function dayPins(i) {
   const items = DATA.days[i].items, pins = new Map();
@@ -99,7 +117,7 @@ function dayPins(i) {
     const key = pin.join();
     if (!pins.has(key)) pins.set(key, {pin, title, kind, symbol:symbol || ++number});
   }
-  const start = DATA.days[i-1]?.items.filter(it => it.type === "住").pop();
+  const start = DATA.days[i].start;
   const end = items.filter(it => it.type === "住").pop();
   const same = start?.pin && end?.pin && start.pin.join() === end.pin.join();
   if (start?.pin) add(start.pin, (same ? "Start & end" : "Start") + " · " + start.title, "hotel", "⌂");
@@ -107,6 +125,9 @@ function dayPins(i) {
   for (const it of items) {
     if (it.type === "住") {
       if (it.pin) add(it.pin, it.title, "hotel", "⌂");
+    } else if (it.landing) {
+      add(it.pin, it.title, "", null);
+      add(it.landing, "Slussen · Ferry landing", "hub", "⚓");
     } else if (MOVE.has(it.type)) {
       if (it.pin) add(it.pin, it.title, "hub", it.type === "飛" ? "✈" : "T");
       if (it.type === "飛") {
@@ -129,8 +150,18 @@ function dayPins(i) {
 
 function draw(d, pins, color, dayNumber) {
   if (!HAS_MAP) return [];
-  // Map-only points must never become stops on a driving or walking route.
-  const lines = d.legs?.length ? d.legs : [d.items.filter(it => it.pin).map(it => it.pin)];
+  // Dashed links are approximate. Break at flights instead of drawing across countries.
+  let from = d.start?.pin;
+  for (const it of d.items) {
+    const codes = it.type === "飛" && it.title.match(/\b[A-Z]{3}\b/g);
+    const to = codes ? airports[codes[0]] : it.pin;
+    if (from && to && from.join() !== to.join()) {
+      L.polyline([from, to], {color, weight:3, opacity:.85, dashArray:"6 5"}).addTo(layer);
+    }
+    if (it.pin) break;
+    if (it.type === "飛") from = codes && airports[codes[codes.length-1]];
+  }
+  const lines = d.legs?.length ? d.legs : [d.items.flatMap(it => [it.pin, it.landing].filter(Boolean))];
   for (const line of lines) if (line.length > 1) L.polyline(line, {color, weight:3, opacity:.7}).addTo(layer);
   for (const {pin, title, kind, symbol} of pins.values()) {
     const label = kind ? symbol : dayNumber || symbol;
@@ -148,8 +179,31 @@ function fit(all) {
   else if (all.length === 1) map.setView(all[0], 15);
   else map.setView([35, 135], 4);
 }
+const nav = document.getElementById("tabs");
+// Leave touch swiping to the browser. Capture a mouse drag only after it moves.
+let tabDrag;
+nav.onpointerdown = e => {
+  if (e.pointerType === "mouse" && e.button === 0) {
+    tabDrag = {id:e.pointerId, x:e.clientX, left:nav.scrollLeft};
+  }
+};
+nav.onpointermove = e => {
+  if (tabDrag?.id !== e.pointerId || !(e.buttons & 1)) return;
+  const dx = e.clientX - tabDrag.x;
+  if (!tabDrag.moved && Math.abs(dx) < 5) return;
+  if (!tabDrag.moved) {
+    nav.setPointerCapture(e.pointerId);
+    nav.classList.add("dragging");
+    tabDrag.moved = true;
+  }
+  nav.scrollLeft = tabDrag.left - dx;
+};
+nav.onpointerup = nav.onpointercancel = nav.onlostpointercapture = e => {
+  if (tabDrag?.id !== e.pointerId) return;
+  nav.classList.remove("dragging");
+  tabDrag = null;
+};
 function tabs(active) {
-  const nav = document.getElementById("tabs");
   nav.innerHTML = `<button data-i="-1"><b>Overview</b><small>&nbsp;</small></button>` +
     DATA.days.map((d, i) => `<button data-i="${i}"><b>${esc(d.label)}</b><small>${esc(String(d.date).replace(/^\d{4}-(\d\d)-(\d\d)/, (_, mo, da) => `${+da}/${+mo}`))}</small></button>`).join("");
   nav.querySelectorAll("button").forEach(b => { b.classList.toggle("on", +b.dataset.i === active); b.onclick = () => show(+b.dataset.i); });
