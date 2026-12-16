@@ -16,11 +16,10 @@
 body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "PingFang TC", "Segoe UI", sans-serif; }
 header { position:sticky; top:0; z-index:1000; background:var(--bg); padding:calc(10px + env(safe-area-inset-top)) 16px 0; border-bottom:1px solid var(--line); }
 h1 { font-size:18px; margin:0 0 6px; }
-nav { display:flex; gap:4px; overflow-x:auto; scrollbar-width:none; user-select:none; -webkit-user-select:none; }
+nav { display:flex; gap:4px; overflow-x:auto; user-select:none; -webkit-user-select:none; }
 nav, nav button { cursor:grab; }
 nav.dragging, nav.dragging button { cursor:grabbing; }
-nav::-webkit-scrollbar { display:none; }
-nav button { flex:none; border:0; background:none; color:var(--mute); padding:6px 10px 8px; font:inherit; line-height:1.2; text-align:center; border-bottom:3px solid transparent; cursor:pointer; }
+nav button { flex:none; border:0; background:none; color:var(--mute); padding:6px 10px 8px; font:inherit; line-height:1.2; text-align:center; border-bottom:3px solid transparent; }
 nav button b { display:block; font-size:15px; }
 nav button small { font-size:11px; }
 nav button.on { color:var(--accent); border-color:var(--accent); }
@@ -180,33 +179,37 @@ function fit(all) {
   else map.setView([35, 135], 4);
 }
 const nav = document.getElementById("tabs");
-// Leave touch swiping to the browser. Capture a mouse drag only after it moves.
-let tabDrag;
-nav.onpointerdown = e => {
-  if (e.pointerType === "mouse" && e.button === 0) {
-    tabDrag = {id:e.pointerId, x:e.clientX, left:nav.scrollLeft};
-  }
-};
-nav.onpointermove = e => {
-  if (tabDrag?.id !== e.pointerId || !(e.buttons & 1)) return;
-  const dx = e.clientX - tabDrag.x;
-  if (!tabDrag.moved && Math.abs(dx) < 5) return;
-  if (!tabDrag.moved) {
-    nav.setPointerCapture(e.pointerId);
-    nav.classList.add("dragging");
-    tabDrag.moved = true;
-  }
-  nav.scrollLeft = tabDrag.left - dx;
-};
-nav.onpointerup = nav.onpointercancel = nav.onlostpointercapture = e => {
-  if (tabDrag?.id !== e.pointerId) return;
+// Track mouse movement outside the strip too. Touch uses native horizontal scrolling.
+let tabDrag, dragged = false;
+function endTabDrag() {
   nav.classList.remove("dragging");
   tabDrag = null;
+  window.removeEventListener("mousemove", moveTabs, true);
+  window.removeEventListener("mouseup", endTabDrag, true);
+  window.removeEventListener("blur", endTabDrag);
+}
+function moveTabs(e) {
+  if (!(e.buttons & 1)) return endTabDrag();
+  const dx = e.clientX - tabDrag.x;
+  if (!dragged && Math.abs(dx) < 5) return;
+  dragged = true;
+  nav.classList.add("dragging");
+  nav.scrollLeft = tabDrag.left - dx;
+}
+nav.onmousedown = e => {
+  if (e.button !== 0) return;
+  dragged = false;
+  if (e.clientY >= nav.getBoundingClientRect().top + nav.clientHeight) return;
+  e.preventDefault();
+  tabDrag = {x:e.clientX, left:nav.scrollLeft};
+  window.addEventListener("mousemove", moveTabs, true);
+  window.addEventListener("mouseup", endTabDrag, true);
+  window.addEventListener("blur", endTabDrag);
 };
 function tabs(active) {
   nav.innerHTML = `<button data-i="-1"><b>Overview</b><small>&nbsp;</small></button>` +
     DATA.days.map((d, i) => `<button data-i="${i}"><b>${esc(d.label)}</b><small>${esc(String(d.date).replace(/^\d{4}-(\d\d)-(\d\d)/, (_, mo, da) => `${+da}/${+mo}`))}</small></button>`).join("");
-  nav.querySelectorAll("button").forEach(b => { b.classList.toggle("on", +b.dataset.i === active); b.onclick = () => show(+b.dataset.i); });
+  nav.querySelectorAll("button").forEach(b => { b.classList.toggle("on", +b.dataset.i === active); b.onclick = e => { if (!dragged || !e.detail) show(+b.dataset.i); }; });
   nav.querySelector(".on")?.scrollIntoView({ inline:"center", block:"nearest" });
 }
 
